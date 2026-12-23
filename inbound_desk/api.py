@@ -5,7 +5,7 @@ import logging
 import os
 import re
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from . import reports
 from .auth import (SESSION_COOKIE, SESSION_SECONDS, correct_password, issue_session, require_sign_in, valid_session,
                    validate_secrets)
-from .config import PACKAGE, is_demo, lead_source, validate_source
+from .config import PACKAGE, enabled, is_demo, lead_source, validate_source
 from .db import close_pools, database
 from .demo import scenario
 from .models import Lead, Review, SignIn
@@ -44,7 +44,12 @@ logger = logging.getLogger(__name__)
 async def lifespan(app):
     validate_source()
     validate_secrets()
-    yield
+    if enabled("RUN_WORKER"):
+        from .worker import background
+    else:
+        background = nullcontext
+    with background():
+        yield
     close_pools()
 
 

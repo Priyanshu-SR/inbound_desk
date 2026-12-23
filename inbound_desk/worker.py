@@ -4,7 +4,8 @@ import os
 import signal
 import sys
 import time
-from threading import Event
+from contextlib import contextmanager
+from threading import Event, Thread
 from uuid import UUID, uuid4
 
 import httpx
@@ -25,7 +26,8 @@ QUEUE = "inbound:v1:ready"
 MAX_ATTEMPTS = 3
 LEASE_SECONDS = 60
 RETRY_BASE_SECONDS = 5
-HEARTBEAT_SECONDS = 10
+HEARTBEAT_SECONDS = 30
+IDLE_SECONDS = 5
 APOLLO_RESERVATION_SECONDS = 30
 APOLLO_PROFILE_CACHE_DAYS = 30
 APOLLO_MISS_CACHE_DAYS = 7
@@ -222,9 +224,9 @@ def process(job_id, source=DEFAULT_SOURCE, providers=None):
         finish(job_id, attempt, "completed", hubspot=hubspot)
 
 
-def tick(client, source=DEFAULT_SOURCE, providers=None):
+def tick(client, source=DEFAULT_SOURCE, providers=None, wait=1):
     dispatch(client, source)
-    message = client.blpop(queue_name(source), timeout=1)
+    message = client.blpop(queue_name(source), timeout=wait)
     if message:
         try:
             job_id = UUID(message[1].decode())
@@ -248,22 +250,12 @@ def integrations_for(providers):
             "alerts": providers.alerts.channels if providers.alerts else []}
 
 
-def main():
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    if sys.argv[1:] == ["init-db"]:
-        migrate()
-        return
-    if sys.argv[1:]:
-        raise SystemExit("Usage: python -m inbound_desk.worker [init-db]")
-    validate_source()
-    if not os.getenv("DATABASE_URL") or not os.getenv("REDIS_URL"):
-        raise SystemExit("The worker requires DATABASE_URL and REDIS_URL.")
+def run(stop):
+    """Process leads until stop is set."""
     source, worker_id = lead_source(), uuid4()
-    stop = Event()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: stop.set())
-    with (redis.Redis.from_url(os.environ["REDIS_URL"], socket_timeout=4, socket_connect_timeout=3) as client,
+    # Each check costs a database query, so a quiet live inbox is checked less often than the demo.
+    wait = 1 if is_demo(source) else IDLE_SECONDS
+    with (redis.Redis.from_url(os.environ["REDIS_URL"], socket_timeout=wait + 3, socket_connect_timeout=3) as client,
           httpx.Client(timeout=httpx.Timeout(8, connect=3), trust_env=False) as http):
         providers = SyntheticProviders() if is_demo(source) else Providers.from_environment(http)
         integrations = integrations_for(providers)
@@ -274,12 +266,56 @@ def main():
                 if time.monotonic() >= beat_at:
                     heartbeat(source, worker_id, integrations)
                     beat_at = time.monotonic() + HEARTBEAT_SECONDS
-                tick(client, source, providers)
+                tick(client, source, providers, wait)
                 delay = 2
             except (redis.RedisError, psycopg.Error):
                 logger.warning("worker_storage_or_queue_unavailable retry_in_seconds=%d", delay)
                 stop.wait(delay)
                 delay = min(30, delay * 2)
+
+
+def prepare():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    validate_source()
+    if not os.getenv("DATABASE_URL") or not os.getenv("REDIS_URL"):
+        raise SystemExit("The worker requires DATABASE_URL and REDIS_URL.")
+
+
+@contextmanager
+def background():
+    """Run the worker inside the API process, for hosts that offer only one free service."""
+    prepare()
+    stop = Event()
+
+    def work():
+        try:
+            run(stop)
+        except Exception as exc:
+            # Stop the whole service, so the host restarts it instead of leaving leads unprocessed.
+            logger.error("worker_stopped type=%s", type(exc).__name__)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    thread = Thread(target=work, name="worker")
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+
+
+def main():
+    if sys.argv[1:] == ["init-db"]:
+        migrate()
+        return
+    if sys.argv[1:]:
+        raise SystemExit("Usage: python -m inbound_desk.worker [init-db]")
+    prepare()
+    stop = Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+    run(stop)
     close_pools()
 
 

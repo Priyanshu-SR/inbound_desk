@@ -57,13 +57,14 @@ def test_both_channels_failing_reports_codes_without_secrets():
 
 def test_settings(monkeypatch):
     def configure(**values):
-        for name in ("RESEND_API_KEY", "ALERT_EMAIL", "SLACK_WEBHOOK_URL", "ALERT_FROM", "CONSOLE_URL"):
+        for name in ("RESEND_API_KEY", "ALERT_EMAIL", "SLACK_WEBHOOK_URL", "ALERT_FROM", "CONSOLE_URL", "RENDER_EXTERNAL_URL"):
             monkeypatch.setenv(name, values.get(name, ""))
         return Alerts.from_environment(None)
 
     assert configure() is None
     assert configure(SLACK_WEBHOOK_URL=SLACK).channels == ["slack"]
     assert configure(RESEND_API_KEY="re_x", ALERT_EMAIL="me@example.com", SLACK_WEBHOOK_URL=SLACK).channels == ["email", "slack"]
+    assert configure(SLACK_WEBHOOK_URL=SLACK, RENDER_EXTERNAL_URL="https://x.onrender.com").console_url == "https://x.onrender.com"
     for invalid in ({"RESEND_API_KEY": "re_x"}, {"SLACK_WEBHOOK_URL": "SLACK_WEBHOOK_URL=paste-the-link-here"},
                     {"SLACK_WEBHOOK_URL": "https://hooks.slack.com.evil.example/services/x"}):
         with pytest.raises(RuntimeError) as error:

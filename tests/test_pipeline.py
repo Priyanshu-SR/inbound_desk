@@ -1,7 +1,9 @@
 import json
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+from threading import enumerate as enumerate_threads
 from uuid import uuid4
 
 import httpx
@@ -292,3 +294,35 @@ def test_networking_leads_send_no_alert():
     providers = Providers(None, alerts=Alerts(None, slack_url="unused"))
     # Any attempt to send would fail on the missing client.
     worker.send_alert(uuid4(), 1, {"review": None, "alert": None}, lead, worker.decide(lead, None), providers)
+
+
+@pytest.fixture
+def hosted(api, broker, monkeypatch):
+    """The API started the way the free host runs it, on the demo source so nothing external is called."""
+    monkeypatch.setenv("RUN_WORKER", "1")
+    monkeypatch.setenv("LEAD_SOURCE", "demo")
+    monkeypatch.setenv("REDIS_URL", os.environ["TEST_REDIS_URL"])
+    yield
+    broker.delete(worker.queue_name("demo"))
+    with database() as conn:
+        conn.execute("DELETE FROM inbound.audit a USING inbound.jobs j WHERE a.job_id=j.job_id AND j.source='demo'")
+        conn.execute("DELETE FROM inbound.jobs WHERE source='demo'")
+        conn.execute("DELETE FROM inbound.workers WHERE source='demo'")
+
+
+def test_api_can_run_the_worker_itself(hosted):
+    with TestClient(app, base_url="http://localhost") as client:
+        job_id = post(client, make_lead(message="We're hiring"), "demo").json()["job_id"]
+        deadline = time.monotonic() + 15
+        while (job := read_job(client, job_id))["status"] != "completed" and time.monotonic() < deadline:
+            time.sleep(.1)
+    assert (job["status"], job["category"]) == ("completed", "Job offer")
+    assert "worker" not in [thread.name for thread in enumerate_threads()]
+
+
+def test_a_crashed_worker_takes_the_service_down(hosted, monkeypatch):
+    killed = Event()
+    monkeypatch.setattr(worker, "run", lambda stop: 1 / 0)
+    monkeypatch.setattr(worker.os, "kill", lambda pid, sig: killed.set())
+    with worker.background():
+        assert killed.wait(5)

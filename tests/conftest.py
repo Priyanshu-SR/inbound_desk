@@ -24,6 +24,7 @@ def bearer():
 @pytest.fixture
 def api(monkeypatch):
     monkeypatch.setenv("LEAD_SOURCE", DEFAULT_SOURCE)
+    monkeypatch.setenv("RUN_WORKER", "0")
     for name in ("WEBHOOK_SECRET", "CONSOLE_PASSWORD"):
         monkeypatch.setenv(name, secrets.token_hex(32))
     # Never fall through to a developer's .env database.

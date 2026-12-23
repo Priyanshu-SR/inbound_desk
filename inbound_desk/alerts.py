@@ -40,6 +40,8 @@ class Alerts:
         """Return None when neither channel is set up."""
         key, email, slack_url, sender, console_url = (os.getenv(name, "").strip() for name in (
             "RESEND_API_KEY", "ALERT_EMAIL", "SLACK_WEBHOOK_URL", "ALERT_FROM", "CONSOLE_URL"))
+        # Render publishes the address of a hosted service itself.
+        console_url = console_url or os.getenv("RENDER_EXTERNAL_URL", "").strip()
         if bool(key) != bool(email):
             raise RuntimeError("Set both RESEND_API_KEY and ALERT_EMAIL, or neither.")
         if key and (not key.isascii() or not key.isprintable() or " " in key):

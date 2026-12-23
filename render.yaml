@@ -1,0 +1,50 @@
+# One free web service that also runs the worker, and one free Redis-compatible store.
+# Supabase holds the data. Values marked "sync: false" are typed into Render and never stored here.
+services:
+  - type: keyvalue
+    name: inbound-desk-queue
+    region: singapore
+    plan: free
+    ipAllowList: []
+
+  - type: web
+    name: inbound-desk
+    runtime: docker
+    region: singapore
+    plan: free
+    healthCheckPath: /health/live
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: RUN_WORKER
+        value: "1"
+      - key: LEAD_SOURCE
+        value: website
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: inbound-desk-queue
+          property: connectionString
+      - key: APOLLO_ENABLED
+        value: "1"
+      - key: APOLLO_CREDIT_BUDGET
+        value: "30"
+      - key: HUBSPOT_ENABLED
+        value: "1"
+      - key: DATABASE_URL
+        sync: false
+      - key: CONSOLE_PASSWORD
+        sync: false
+      - key: WEBHOOK_SECRET
+        sync: false
+      - key: APOLLO_API_KEY
+        sync: false
+      - key: HUBSPOT_ACCESS_TOKEN
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: ALERT_EMAIL
+        sync: false
+      - key: SLACK_WEBHOOK_URL
+        sync: false
