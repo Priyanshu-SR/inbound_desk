@@ -1,0 +1,4 @@
+*
+!requirements.txt
+!inbound_desk/
+**/__pycache__/
